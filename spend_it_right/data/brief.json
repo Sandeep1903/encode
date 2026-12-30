@@ -1,0 +1,15 @@
+{
+  "brand": "Budget gaming headset",
+  "goal": "Launch awareness",
+  "audience": "Students and gamers",
+  "topics": [
+    "headphones",
+    "gaming",
+    "pc_hardware"
+  ],
+  "avoid": [
+    "news_politics",
+    "challenges"
+  ],
+  "budget": 1000000
+}

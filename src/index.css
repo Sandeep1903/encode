@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-main: #FFFFFF;
+    --bg-secondary: #FAFAF7;
+    --orange-primary: #F47735;
+    --orange-dark: #D95D24;
+    --orange-light: #FFF1E8;
+    --green-primary: #168B59;
+    --green-light: #EAF6EF;
+    --text-primary: #202522;
+    --text-secondary: #747B76;
+    --border-subtle: #EAECE8;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: #FAFAF7;
+    background-image:
+      radial-gradient(at 12% 0%, rgba(244, 119, 53, 0.06) 0px, transparent 42%),
+      radial-gradient(at 88% 8%, rgba(22, 139, 89, 0.05) 0px, transparent 38%);
+    background-attachment: fixed;
+    color: #202522;
+    margin: 0;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    letter-spacing: -0.022em;
+  }
+
+  .font-mono-code {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D8DBD6;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B8BDB7;
+}
+
+/* Elevated SaaS card surface */
+.sir-card {
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid #EAECE8;
+  border-radius: 18px;
+  box-shadow:
+    0 1px 2px rgba(32, 37, 34, 0.03),
+    0 6px 20px rgba(32, 37, 34, 0.03);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease;
+}
+
+.sir-card:hover {
+  box-shadow:
+    0 4px 10px rgba(32, 37, 34, 0.045),
+    0 12px 28px rgba(32, 37, 34, 0.05);
+  border-color: #DFE3DC;
+}

@@ -1,0 +1,82 @@
+{
+  "seed": 42,
+  "synthetic": false,
+  "collection_date": "2019-11-02",
+  "tuning_start": "2019-06-13",
+  "test_start": "2019-08-08",
+  "test_end": "2019-10-03",
+  "unseen": [
+    "UC3yRku4B3ytnGzR5dqT5rgg",
+    "UCMssVoZVgjD4pyeG6Ic-_Nw",
+    "UCoNTMWgGuXtGPLv9UeJZwBw",
+    "UCdHKqS16Intejv4QYebu_GA",
+    "UC385mNKwwLHflr9Q1L4bwvA",
+    "UC3zyFKfxCkzbM4x8M455hhg",
+    "UC4sLCPEPrNmCNAQ63t1Py1Q",
+    "UCjkhOxy500BOy3KdM7QULgw",
+    "UCi5iiEyLwSLvlqnMi02u5gQ",
+    "UCgzeJBjAs_suMMKup6C8hfQ",
+    "UCPnGGpVYOYFm6Jmy4RJyDIg",
+    "UCxkXZLooTerAQArAN2XzCbA",
+    "UCUvPIajgtMRapB3K9_w1DcA",
+    "UC3ZFFcLdaUC8pMR9sxZ8hFA",
+    "UCy91SdPgEDZnCHHm5ag32yQ",
+    "UCsTcErHg8oDvUnTzoqsYeNw",
+    "UCP40XiZlBHt4cTwGRvBNnRg",
+    "UCgKWwGF4IjsGk8HNKqLUeMQ",
+    "UCbWh4ImAnLV7LEgi2i9YqmA",
+    "UCl2_BgroUwXwlEkUuoriYWQ",
+    "UCQ95OJmbJB6DPbxfy1OHLHQ",
+    "UC7_E3ZwrWWnoleNx42wqcTw",
+    "UClkgPKFO0ZNRTg9ywyEEgbg",
+    "UCqW_a34ZW_HG1P6XIoOHaVQ",
+    "UC4cXmlU1k-5zlLJ4MHN3iGg",
+    "UCSGfvcb1KM_oEc3tUrB18Ow",
+    "UCAJnyTWJPpKXuwgWQDdNWrQ",
+    "UCu48btl1_9LDULgghJXq2iQ",
+    "UCY9ZP9zF0RbT3WgIkLGnqXA",
+    "UCVKFs0cesQUEGtn8gQmhbHw",
+    "UCtfc43HJm-_P68PSNc2z9vw",
+    "UCzo0tuJ8RVPpHiaS5LPwa1Q",
+    "UC9fSZHEh6XsRpX-xJc6lT3A",
+    "UCd5AJwFW4lU_zqIBvVYw0Jg",
+    "UCmqfX0S3x0I3uwLkPdpX03w",
+    "UCRao83kqSLmpzH7axaUramg",
+    "UChV77wXpRrJkzSeREHdAdSQ",
+    "UCGwPbAQdGA3_88WBuGtg9tw",
+    "UCn3jIZe_5xsAgo5FlvyYCXw",
+    "UCfbshD56lsI6cM-TjTVQ-3A",
+    "UCe2lzwsff4Jr-CrMxDVVF5A",
+    "UCDAlbnpX7lw_wABgtsCiMPQ",
+    "UCZYqWTQJzJaMW7jFG16p8ug",
+    "UCRk1mDDoAbXA0ysZ5Wz72Ig",
+    "UC9LQwHZoucFT94I2h6JOcjw",
+    "UCU_If3OQp9FPHoP1BteFNlA"
+  ],
+  "hashes": {
+    "posts.csv": "fbf163d680db4422a04e9c8257f4215ca397e75764ff1cc3cdeb85ab3bf9342d",
+    "creators.csv": "3176d8f0e2ce0d4a533bf4e1dedad868dc6865684cd892edc95d07ceb9645818",
+    "source.json": "1857e8edf2a069a1d85e607078d702e7c742c0aab0fa7e3747177bf56592d521",
+    "topics.json": "9a5beca254877fe442bb88d0a7cc70931fc41c1c1e5a39ad07cfbcc07022d892",
+    "brief.json": "263a1e6061358ec0f6f610185f6d2638ed3b3222177673f2f11495425f834718"
+  },
+  "snapshot_mode": "multi_snapshot_experimental",
+  "collection_dates": [
+    "2019-11-02",
+    "2019-11-19"
+  ],
+  "snapshot_counts": [
+    {
+      "date": "2019-11-02",
+      "creators": 232,
+      "posts": 94894
+    },
+    {
+      "date": "2019-11-19",
+      "creators": 229,
+      "posts": 102245
+    }
+  ],
+  "historical_view_proxy": true,
+  "competition_approval_required": true
+}
