@@ -28,9 +28,11 @@ function buildLocalFallbackReply(query, report) {
   const selected = creators.filter((c) => c.selectedInPlan);
   const bp = report?.budgetPlanner || {};
 
-  const mentioned = creators.find(
-    (c) => q.includes(c.id.toLowerCase()) || q.includes(c.name.toLowerCase().split(' ')[0])
-  );
+  const mentioned = creators.find((c) => {
+    const cid = String(c.id || '').toLowerCase();
+    const fullCid = String(c.creatorId || '').toLowerCase();
+    return (cid && q.includes(cid)) || (fullCid && q.includes(fullCid));
+  });
   if (mentioned) {
     return {
       text: mentioned.selectedInPlan

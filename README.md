@@ -43,18 +43,27 @@ encode/
 
 ## Quick Start
 
+**Requirements:** **Python 3.14.4** (tested version) and **Node.js 18+**.  
+The first backend run requires internet access to download the `intfloat/multilingual-e5-small` embedding model from Hugging Face.
+
 ### 1. Start the Backend (ML API)
 ```powershell
-.\scripts\start_backend.ps1
+pip install -r spend_it_right/requirements.txt
+python spend_it_right/api.py
 ```
+*(Alternatively on Windows PowerShell: `.\scripts\start_backend.ps1`)*
+
 - API Health: http://localhost:8000/api/health
 - Interactive Docs: http://localhost:8000/docs
 
 ### 2. Start the Frontend (React + Vite)
 ```powershell
-.\scripts\start_frontend.ps1
+npm install
+npm run dev
 ```
-*(or run `npm run dev` directly)*
+*(Alternatively on Windows PowerShell: `.\scripts\start_frontend.ps1`)*
+
+> **Note:** Keep `.gitattributes` (`spend_it_right/data/* -text`) so Git on Windows never alters line endings in the frozen data files and triggers a SHA-256 hash mismatch.
 
 ## Inference Pipeline
 1. **E5 Embeddings + Topic Classifier** (`topic_classifier.pkl`) maps the campaign brief to frozen content topics.

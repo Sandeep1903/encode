@@ -444,7 +444,7 @@ export function OverviewPage() {
             <MiniMetric label="Total Budget Pool" value={formatINR(budgetByCampaign.totalPool)} />
             <MiniMetric label="Budget Remaining" value={formatINR(budgetByCampaign.remaining)} accent="text-[#168B59]" />
             <MiniMetric label="Active Campaigns" value={`${campaigns.filter((c) => c.campaign.status === 'Active').length || metrics.activeCampaigns}`} />
-            <MiniMetric label="Success Rate" value={`${metrics.campaignSuccessRate}%`} accent="text-[#168B59]" />
+            <MiniMetric label="Success Rate (Sample)" value={`${metrics.campaignSuccessRate}%`} accent="text-[#747B76]" />
           </div>
 
           <section className="sir-card flex-1 p-6">
@@ -454,8 +454,8 @@ export function OverviewPage() {
                   <h2 className="font-display text-base font-bold text-[#202522]">
                     Monthly Performance Overview
                   </h2>
-                  <span className="rounded-full bg-[#EAF6EF] px-2 py-0.5 text-[10px] font-bold text-[#168B59]">
-                    Live Forecast
+                  <span className="rounded-full bg-[#FFF1E8] px-2 py-0.5 text-[10px] font-bold text-[#D95D24]">
+                    Sample data
                   </span>
                 </div>
                 <p className="text-xs text-[#747B76]">

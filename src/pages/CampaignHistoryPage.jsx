@@ -44,7 +44,6 @@ export function CampaignHistoryPage() {
       .sort((a, b) => {
         if (sortBy === 'budget_desc') return b.campaign.budget - a.campaign.budget;
         if (sortBy === 'budget_asc') return a.campaign.budget - b.campaign.budget;
-        if (sortBy === 'roas_desc') return b.budgetPlanner.estimatedROAS - a.budgetPlanner.estimatedROAS;
         return b.campaign.createdAt.localeCompare(a.campaign.createdAt);
       });
   }, [campaigns, search, statusFilter, industryFilter, sortBy]);
@@ -116,7 +115,6 @@ export function CampaignHistoryPage() {
             <option value="date_desc">Newest First</option>
             <option value="budget_desc">Budget: High to Low</option>
             <option value="budget_asc">Budget: Low to High</option>
-            <option value="roas_desc">Performance (ROAS)</option>
           </select>
         </div>
       </div>
@@ -183,9 +181,11 @@ export function CampaignHistoryPage() {
                       <div className="text-[11px] text-[#747B76]">Performance</div>
                       <div className="inline-flex items-center gap-1 font-bold tabular-nums text-[#168B59]">
                         <TrendingUp className="h-3.5 w-3.5" />
-                        {item.actualPerformance
+                        {item.actualPerformance?.actualROAS != null
                           ? `${item.actualPerformance.actualROAS}x Actual`
-                          : `${item.budgetPlanner.estimatedROAS}x Est.`}
+                          : item.budgetPlanner?.estimatedROAS != null
+                          ? `${item.budgetPlanner.estimatedROAS}x Est.`
+                          : 'N/A'}
                       </div>
                     </div>
                   </div>

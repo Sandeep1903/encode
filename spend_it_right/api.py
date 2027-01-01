@@ -343,11 +343,26 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
     topic_expanded = len(selected_slugs) > len(initial_slugs)
 
     if not feasible:
+        # Compute the actual minimum budget required for 4 creators under the 35% cap
+        all_pool_costs = sorted(
+            common.price(followers_map[cid])
+            for cid in eligible_ids
+            if cid in followers_map
+        )
+        if len(all_pool_costs) >= 4:
+            min_total = sum(all_pool_costs[:4])
+            # Each of the 4 cheapest creators must also be <= 35% of budget
+            min_for_cap = (all_pool_costs[3] * 100 + 34) // 35
+            min_needed = max(min_total, min_for_cap)
+            min_needed_rounded = ((min_needed + 999) // 1000) * 1000
+            hint = f"Try a budget of ₹{min_needed_rounded:,}+ for these topics."
+        else:
+            hint = "Try a broader category or a higher budget."
         raise HTTPException(
             status_code=400,
             detail=(
                 f"Budget ₹{req.budget:,} is too low to satisfy the 4-creator minimum "
-                f"(35% cap = ₹{max_single_cost:,}/creator). Try a budget of ₹20,000+."
+                f"(35% cap = ₹{max_single_cost:,}/creator). {hint}"
             ),
         )
 
@@ -733,12 +748,12 @@ def chat_with_report(req: ChatRequest) -> dict:
     bp = report.get("budgetPlanner") or {}
     ts = report.get("trendScout") or {}
 
-    # Check if user asked about a specific creator in THIS live report
+    # Match on creator ID only (avoid matching generic topic words like "gaming" in creator category names)
     mentioned = None
     for c in creators:
         cid = str(c.get("id", "")).lower()
-        name = str(c.get("name", "")).lower()
-        if (cid and cid in q) or (name and any(tok in q for tok in name.split() if len(tok) >= 4)):
+        full_cid = str(c.get("creatorId", "")).lower()
+        if (cid and cid in q) or (full_cid and full_cid in q):
             mentioned = c
             break
 
@@ -1084,3 +1099,8 @@ def get_model_health() -> dict:
             },
         ],
     })
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)
