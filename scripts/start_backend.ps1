@@ -1,6 +1,8 @@
 $ErrorActionPreference = "Stop"
-$env:SIR_ROOT = Join-Path $PSScriptRoot "spend_it_right"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$env:SIR_ROOT = Join-Path $repoRoot "spend_it_right"
 $python = "C:\Users\sg238\.sir_venv\Scripts\python.exe"
+
 if (-not (Test-Path $python)) {
     throw "Python venv not found at $python"
 }

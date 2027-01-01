@@ -136,7 +136,7 @@ export function ModelIntelligencePage() {
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
           <div>
             <strong>Backend unavailable:</strong> {error}. Start the backend with{' '}
-            <code className="rounded bg-white px-1.5 py-0.5 border border-[#FCA5A5]">./start_backend.ps1</code>.
+            <code className="rounded bg-white px-1.5 py-0.5 border border-[#FCA5A5]">.\scripts\start_backend.ps1</code>.
           </div>
         </div>
       )}
