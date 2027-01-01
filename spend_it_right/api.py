@@ -83,6 +83,23 @@ class RuntimeState:
 state = RuntimeState()
 
 
+def _to_native(obj: Any) -> Any:
+    """Recursively convert NumPy scalars/arrays to native Python types for JSON serialization."""
+    if isinstance(obj, dict):
+        return {k: _to_native(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_native(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_to_native(v) for v in obj]
+    if isinstance(obj, np.integer):
+        return obj.item()
+    if isinstance(obj, np.floating):
+        return obj.item()
+    if isinstance(obj, np.bool_):
+        return obj.item()
+    return obj
+
+
 def _pretty_topic(slug: str) -> str:
     special = {
         "ai_tech": "AI & Tech",
@@ -604,7 +621,7 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         )
 
     campaign_id = f"CMP-{uuid.uuid4().hex[:4].upper()}"
-    return {
+    return _to_native({
         "campaign": {
             "id": campaign_id,
             "name": req.name,
@@ -702,7 +719,7 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                 "Review Campaign Auditor jump/shift flags on any Medium-risk creator before contracting.",
             ],
         },
-    }
+    })
 
 
 @app.post("/api/chat")
@@ -891,7 +908,7 @@ def get_overview() -> dict:
         key=lambda x: -x["count"],
     )[:5]
 
-    return {
+    return _to_native({
         "evalDate": str(d.date()),
         "creatorsCount": len(engine.c),
         "eligibleCreatorsCount": len(state.recent_posts_by_creator),
@@ -899,7 +916,7 @@ def get_overview() -> dict:
         "supportedPlatforms": ["YouTube"],
         "topGrowingTopics": top_topics,
         "topTopicPools": top_pools,
-    }
+    })
 
 
 @app.get("/api/model-health")
@@ -909,7 +926,7 @@ def get_model_health() -> dict:
     cal = policy.get("calibration") or {}
     val = policy.get("validation") or {}
 
-    return {
+    return _to_native({
         "evalDate": str(state.eval_date.date()),
         "encoder": state.classifier_meta.get("model_id"),
         "encoderRevision": state.classifier_meta.get("model_revision"),
@@ -982,4 +999,4 @@ def get_model_health() -> dict:
                 "comparisonSeries": [],
             },
         ],
-    }
+    })
