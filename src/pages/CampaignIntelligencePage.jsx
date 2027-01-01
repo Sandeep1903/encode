@@ -41,7 +41,7 @@ import {
 } from 'recharts';
 import { SpendItRightChat } from '../components/chat/SpendItRightChat';
 import { useApp } from '../context/AppContext';
-import { analyzeCampaignWithModels, buildIntelligenceFromInput } from '../services/api';
+import { analyzeCampaignWithModels } from '../services/api';
 import { formatCompact, formatFullINR, formatINR } from '../utils/format';
 
 export function CampaignIntelligencePage() {
@@ -51,7 +51,7 @@ export function CampaignIntelligencePage() {
   const { campaigns, getCampaignById, addCampaignReport, saveCampaign } = useApp();
 
   const isNewMode = id === 'new' || !id;
-  const report = !isNewMode ? getCampaignById(id) || campaigns[0] : null;
+  const report = !isNewMode ? getCampaignById(id) : null;
 
   const [analyzingStep, setAnalyzingStep] = useState(
     searchParams.get('analyzing') === '1' ? 0 : 4
@@ -61,27 +61,16 @@ export function CampaignIntelligencePage() {
   const [submitError, setSubmitError] = useState('');
 
   const [brief, setBrief] = useState({
-    name: 'Summer Eco Eyewear Launch',
-    product: 'Polarised Bio-Acetate Sunglasses',
-    objective: 'Brand Awareness & Conversions',
-    description: 'Sustainable summer eyewear launch targeting urban millennials across Instagram & YouTube.',
-    targetAudience: '18-35 years, Urban Metro',
-    industry: 'Fashion & Lifestyle',
-    budget: '200000',
-    platforms: ['Instagram', 'YouTube'],
+    name: 'Budget Gaming Headset Launch',
+    product: 'Wireless RGB Gaming Headset',
+    objective: 'Product Launch',
+    description: 'Affordable wireless gaming headset for PC gamers and students on YouTube.',
+    targetAudience: 'Students and gamers, 18-30',
+    industry: 'Consumer Tech',
+    budget: '500000',
+    platforms: ['YouTube'],
     durationDays: '30',
   });
-
-  const draftPreviewReport = useMemo(
-    () =>
-      buildIntelligenceFromInput({
-        ...brief,
-        targetLocation: 'Workspace Default',
-        budget: Number(brief.budget) || 200000,
-        durationDays: Number(brief.durationDays) || 30,
-      }),
-    [brief]
-  );
 
   useEffect(() => {
     if (searchParams.get('analyzing') === '1') {
@@ -309,33 +298,33 @@ export function CampaignIntelligencePage() {
             </form>
           </div>
 
-          {/* Right: Live AI Pre-Flight Estimate */}
+          {/* Right: Honest Pre-Flight Scope (no fake demo numbers) */}
           <div className="lg:col-span-5 space-y-5">
             <div className="sir-card p-6 bg-gradient-to-br from-[#F4FBF7] via-white to-[#FFF9F5]">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#168B59]">
-                  Live Pre-Flight Scope
+                  Model Pipeline Pre-Flight
                 </span>
                 <span className="rounded-full bg-[#EAF6EF] px-2.5 py-0.5 text-[10px] font-bold text-[#168B59]">
-                  Ready
+                  YouTube Dataset
                 </span>
               </div>
               <h2 className="mt-1 font-display text-lg font-bold text-[#202522]">
                 {brief.name || 'Untitled Campaign'}
               </h2>
-              <p className="text-xs text-[#747B76]">{brief.industry} · {brief.durationDays} Days</p>
+              <p className="text-xs text-[#747B76]">{brief.industry} · {brief.durationDays} Days · YouTube Only</p>
 
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <div className="rounded-xl border border-[#EAECE8] bg-white p-3.5">
-                  <div className="text-[11px] text-[#747B76]">Est. Reach</div>
-                  <div className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#168B59]">
-                    {formatCompact(draftPreviewReport.budgetPlanner.predictedTotalReach)}
+                  <div className="text-[11px] text-[#747B76]">Target Budget</div>
+                  <div className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#F47735]">
+                    {formatFullINR(Number(brief.budget) || 0)}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#EAECE8] bg-white p-3.5">
-                  <div className="text-[11px] text-[#747B76]">Planned Budget</div>
-                  <div className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#F47735]">
-                    {formatFullINR(draftPreviewReport.budgetPlanner.totalBudget)}
+                  <div className="text-[11px] text-[#747B76]">Max / Creator (35%)</div>
+                  <div className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#168B59]">
+                    {formatFullINR(Math.floor(((Number(brief.budget) || 0) * 35) / 100))}
                   </div>
                 </div>
               </div>
@@ -344,33 +333,61 @@ export function CampaignIntelligencePage() {
                 <div className="flex items-center justify-between rounded-xl border border-[#EAECE8] bg-white px-3.5 py-2.5">
                   <span className="flex items-center gap-2 font-medium text-[#202522]">
                     <Flame className="h-4 w-4 text-[#F47735]" />
-                    Trend Scout Topics
+                    1. E5 + topic_classifier.pkl
                   </span>
-                  <span className="font-bold text-[#202522]">{draftPreviewReport.trendScout.identifiedTopics.length} Matched</span>
+                  <span className="font-bold text-[#747B76]">Maps brief → topics</span>
                 </div>
                 <div className="flex items-center justify-between rounded-xl border border-[#EAECE8] bg-white px-3.5 py-2.5">
                   <span className="flex items-center gap-2 font-medium text-[#202522]">
                     <Users className="h-4 w-4 text-[#168B59]" />
-                    Candidate Creators
+                    2. trend.pkl + intel.pkl
                   </span>
-                  <span className="font-bold text-[#202522]">{draftPreviewReport.creators.length} Evaluated</span>
+                  <span className="font-bold text-[#747B76]">Growth &amp; 80% intervals</span>
                 </div>
                 <div className="flex items-center justify-between rounded-xl border border-[#EAECE8] bg-white px-3.5 py-2.5">
                   <span className="flex items-center gap-2 font-medium text-[#202522]">
                     <ShieldCheck className="h-4 w-4 text-[#168B59]" />
-                    Audit Guardrail
+                    3. audit.pkl + OR-Tools
                   </span>
-                  <span className="font-bold text-[#168B59]">High-Risk Excluded</span>
+                  <span className="font-bold text-[#168B59]">Optimal ≥4 creators</span>
                 </div>
               </div>
 
               <div className="mt-4 rounded-xl bg-[#FFF1E8]/80 border border-[#F47735]/20 p-3 text-[11px] text-[#202522]">
-                <strong className="text-[#D95D24]">Tip:</strong> Click the <strong>Ask AI</strong> button in the bottom-right corner to discuss creator options or +20% budget scenarios before launching.
+                <strong className="text-[#D95D24]">Honest Data Note:</strong> Predictions are computed live when you submit. No placeholder ROAS, engagement rate, or reach numbers are shown before the models run.
               </div>
             </div>
           </div>
         </div>
-        <SpendItRightChat report={draftPreviewReport} />
+      </div>
+    );
+  }
+
+  if (!report) {
+    return (
+      <div className="mx-auto max-w-xl py-20 text-center space-y-4">
+        <div className="sir-card p-8 space-y-3">
+          <h1 className="font-display text-2xl font-extrabold text-[#202522]">
+            Campaign not found
+          </h1>
+          <p className="text-sm text-[#747B76]">
+            No saved campaign matches ID <code className="rounded bg-[#FAFAF7] px-1.5 py-0.5 border border-[#EAECE8]">#{id}</code>. It may have been created in another browser or cleared from storage.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <button
+              onClick={() => navigate('/campaign/new')}
+              className="rounded-xl bg-[#F47735] px-4 py-2 text-xs font-bold text-white hover:bg-[#D95D24]"
+            >
+              Create New Campaign
+            </button>
+            <button
+              onClick={() => navigate('/history')}
+              className="rounded-xl border border-[#EAECE8] bg-white px-4 py-2 text-xs font-bold text-[#202522] hover:bg-[#FAFAF7]"
+            >
+              View Campaign History
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -885,11 +902,25 @@ ${selectedPlanCreators.map((c) => `<tr><td>${c.name} (${c.id})</td><td>${c.platf
               <PlannerStat label="Allocated" value={formatINR(report.budgetPlanner.allocatedBudget)} accent="text-[#F47735]" />
               <PlannerStat label="Remaining" value={formatINR(report.budgetPlanner.remainingBudget)} />
               <PlannerStat label="Selected Creators" value={String(report.budgetPlanner.selectedCreatorCount)} />
-              <PlannerStat label="Pred. Reach" value={formatCompact(report.budgetPlanner.predictedTotalReach)} accent="text-[#168B59]" />
-              <PlannerStat label="Exp. Engagement" value={`${report.budgetPlanner.expectedEngagementRate}%`} />
-              <PlannerStat label="Est. ROAS" value={`${report.budgetPlanner.estimatedROAS}x`} accent="text-[#168B59]" />
+              <PlannerStat label="Pred. Views" value={formatCompact(report.budgetPlanner.predictedTotalReach)} accent="text-[#168B59]" />
+              <PlannerStat
+                label="Blended CPM"
+                value={report.budgetPlanner.blendedCPM != null ? `₹${report.budgetPlanner.blendedCPM}` : 'N/A'}
+              />
+              <PlannerStat
+                label="Est. ROAS"
+                value={report.budgetPlanner.estimatedROAS != null ? `${report.budgetPlanner.estimatedROAS}x` : 'N/A'}
+              />
               <PlannerStat label="Risk-Adj. Score" value={`${report.budgetPlanner.riskAdjustedScore}`} />
             </div>
+
+            {report.warnings && report.warnings.length > 0 && (
+              <div className="rounded-xl border border-[#F47735]/25 bg-[#FFF8F4] px-4 py-3 text-xs text-[#202522] space-y-1">
+                {report.warnings.map((w, i) => (
+                  <p key={i}>• {w}</p>
+                ))}
+              </div>
+            )}
 
             {/* Charts: Elevated 3D-style Donut + Creator Allocation Bar + Reach Contribution */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -1195,8 +1226,14 @@ function CreatorIntelCard({ creator }) {
           <div className="font-bold tabular-nums text-[#202522]">{formatCompact(creator.predictedReach)}</div>
         </div>
         <div>
-          <div className="text-[#747B76]">Engagement</div>
-          <div className="font-bold tabular-nums text-[#202522]">{creator.predictedEngagement}%</div>
+          <div className="text-[#747B76]">Est. CPM</div>
+          <div className="font-bold tabular-nums text-[#202522]">
+            {creator.estimatedCPM != null
+              ? `₹${creator.estimatedCPM}`
+              : creator.predictedEngagement != null
+              ? `${creator.predictedEngagement}%`
+              : 'N/A'}
+          </div>
         </div>
         <div>
           <div className="text-[#747B76]">80% Interval</div>

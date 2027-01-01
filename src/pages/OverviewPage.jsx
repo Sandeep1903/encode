@@ -40,7 +40,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useApp } from '../context/AppContext';
-import { analyzeCampaignWithModels, getOverviewMetrics } from '../services/api';
+import { analyzeCampaignWithModels, fetchLiveOverview, getOverviewMetrics } from '../services/api';
 import { formatCompact, formatFullINR, formatINR } from '../utils/format';
 
 const PLATFORM_OPTIONS = ['Instagram', 'YouTube', 'Facebook', 'Other'];
@@ -65,17 +65,34 @@ export function OverviewPage() {
   const [selectedTopicRank, setSelectedTopicRank] = useState(1);
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [liveOverview, setLiveOverview] = useState(null);
   const [form, setForm] = useState({
     name: '',
     product: '',
     objective: 'Brand Awareness & Conversions',
     description: '',
-    targetAudience: '18-35 years, Urban Metro',
-    industry: 'Fashion & Lifestyle',
-    budget: '200000',
-    platforms: ['Instagram', 'YouTube'],
+    targetAudience: 'Students and gamers, 18-30',
+    industry: 'Consumer Tech',
+    budget: '500000',
+    platforms: ['YouTube'],
     durationDays: '30',
   });
+
+  React.useEffect(() => {
+    let active = true;
+    fetchLiveOverview()
+      .then((res) => {
+        if (active) setLiveOverview(res);
+      })
+      .catch(() => {
+        // fallback cleanly to static metrics if backend is offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const topGrowingTopics = liveOverview?.topGrowingTopics || metrics.topGrowingTopics;
 
   const monthlySlice =
     timeframe === '3M'
@@ -83,8 +100,8 @@ export function OverviewPage() {
       : metrics.monthlyPerformance;
 
   const activeTopic =
-    metrics.topGrowingTopics.find((t) => t.rank === selectedTopicRank) ||
-    metrics.topGrowingTopics[0];
+    topGrowingTopics.find((t) => t.rank === selectedTopicRank) ||
+    topGrowingTopics[0];
 
   // Budget allocation by Campaign ID + Remaining Pool
   const budgetByCampaign = useMemo(() => {
@@ -120,14 +137,8 @@ export function OverviewPage() {
   }, [campaigns, metrics.totalAllocatedBudget]);
 
   const togglePlatform = (p) => {
-    setForm((prev) => {
-      const exists = prev.platforms.includes(p);
-      if (exists && prev.platforms.length === 1) return prev;
-      return {
-        ...prev,
-        platforms: exists ? prev.platforms.filter((item) => item !== p) : [...prev.platforms, p],
-      };
-    });
+    if (p !== 'YouTube') return;
+    setForm((prev) => ({ ...prev, platforms: ['YouTube'] }));
   };
 
   const handleSubmit = async (e) => {
@@ -350,16 +361,21 @@ export function OverviewPage() {
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {PLATFORM_OPTIONS.map((p) => {
+                    const isYT = p === 'YouTube';
                     const selected = form.platforms.includes(p);
                     return (
                       <button
                         type="button"
                         key={p}
+                        disabled={!isYT}
+                        title={isYT ? 'Supported by frozen creator dataset' : 'Not available in frozen dataset (YouTube-only)'}
                         onClick={() => togglePlatform(p)}
                         className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                           selected
                             ? 'bg-gradient-to-r from-[#202522] to-[#363D39] text-white shadow-xs'
-                            : 'border border-[#EAECE8] bg-white text-[#747B76] hover:border-[#D0D5CE]'
+                            : isYT
+                            ? 'border border-[#EAECE8] bg-white text-[#747B76] hover:border-[#D0D5CE]'
+                            : 'border border-dashed border-[#EAECE8] bg-[#FAFAF7] text-[#B2B7B3] cursor-not-allowed'
                         }`}
                       >
                         {p}
@@ -367,6 +383,9 @@ export function OverviewPage() {
                     );
                   })}
                 </div>
+                <p className="mt-1.5 text-[10px] text-[#747B76]">
+                  Frozen dataset contains YouTube creators only.
+                </p>
               </div>
 
               {formError && (
@@ -394,30 +413,30 @@ export function OverviewPage() {
             <KpiCard
               icon={<Coins className="h-4 w-4 text-white" />}
               iconBg="bg-gradient-to-br from-[#F47735] to-[#D95D24]"
-              label="Total Spend"
-              value={formatINR(metrics.totalMarketingSpend)}
-              trend={metrics.trends.spend}
+              label="Total Planned Budget"
+              value={formatINR(budgetByCampaign.used)}
+              trend={liveOverview ? 'LIVE' : metrics.trends.spend}
             />
             <KpiCard
               icon={<Eye className="h-4 w-4 text-white" />}
               iconBg="bg-gradient-to-br from-[#168B59] to-[#1FA46B]"
-              label="Total Est. Reach"
-              value={formatCompact(metrics.totalEstimatedReach)}
-              trend={metrics.trends.reach}
+              label={liveOverview ? 'Posts Indexed' : 'Total Est. Reach'}
+              value={liveOverview ? formatCompact(liveOverview.postsCount) : formatCompact(metrics.totalEstimatedReach)}
+              trend={liveOverview ? 'LIVE' : metrics.trends.reach}
             />
             <KpiCard
               icon={<Users className="h-4 w-4 text-white" />}
               iconBg="bg-gradient-to-br from-[#7C69EF] to-[#5E4BD8]"
-              label="Avg. Engagement"
-              value={`${metrics.averageEngagement}%`}
-              trend={metrics.trends.engagement}
+              label={liveOverview ? 'Eligible Creators' : 'Avg. Engagement'}
+              value={liveOverview ? `${liveOverview.eligibleCreatorsCount} / ${liveOverview.creatorsCount}` : `${metrics.averageEngagement}%`}
+              trend={liveOverview ? 'YT ONLY' : metrics.trends.engagement}
             />
             <KpiCard
               icon={<Target className="h-4 w-4 text-white" />}
               iconBg="bg-gradient-to-br from-[#202522] to-[#3E4742]"
-              label="Predicted ROAS"
-              value={`${metrics.predictedROAS}x`}
-              trend={metrics.trends.roas}
+              label={liveOverview ? 'Active Campaigns' : 'Predicted ROAS'}
+              value={liveOverview ? String(campaigns.length) : `${metrics.predictedROAS}x`}
+              trend={liveOverview ? 'SAVED' : metrics.trends.roas}
             />
           </div>
 
@@ -711,7 +730,7 @@ export function OverviewPage() {
             </div>
 
             <div className="space-y-2">
-              {metrics.topGrowingTopics.map((topic) => {
+              {topGrowingTopics.map((topic) => {
                 const isNeg = topic.growth < 0;
                 const isSelected = selectedTopicRank === topic.rank;
                 const barWidth = Math.min(100, Math.max(15, Math.abs(topic.growth) * 2));
@@ -828,7 +847,11 @@ export function OverviewPage() {
                       {formatCompact(item.budgetPlanner.predictedTotalReach)}
                     </td>
                     <td className="py-3.5 pr-4 font-semibold tabular-nums text-[#168B59]">
-                      {item.budgetPlanner.estimatedROAS}x ROAS
+                      {item.budgetPlanner.blendedCPM != null
+                        ? `₹${item.budgetPlanner.blendedCPM} CPM`
+                        : item.budgetPlanner.estimatedROAS != null
+                        ? `${item.budgetPlanner.estimatedROAS}x ROAS`
+                        : 'N/A'}
                     </td>
                     <td className="py-3.5 text-[#747B76] tabular-nums">{c.createdAt}</td>
                   </tr>

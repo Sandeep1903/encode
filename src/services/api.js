@@ -48,6 +48,22 @@ export async function fetchLiveOverview() {
   return response.json();
 }
 
+export async function fetchLiveModelHealth() {
+  const response = await fetch(`${API_CONFIG.baseUrl}/model-health`);
+  if (!response.ok) throw new Error(`Model health error (${response.status})`);
+  return response.json();
+}
+
+export async function askCampaignChat(query, report) {
+  const response = await fetch(`${API_CONFIG.baseUrl}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, report }),
+  });
+  if (!response.ok) throw new Error(`Chat error (${response.status})`);
+  return response.json();
+}
+
 export function getWorkspaces() {
   return WORKSPACES;
 }

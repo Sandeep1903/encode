@@ -1,206 +1,136 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Bot, Send, Sparkles, X } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { askCampaignChat } from '../../services/api';
 import { formatCompact, formatFullINR } from '../../utils/format';
 
-const QUICK_PROMPTS = [
-  'Why was Creator C102 rejected?',
-  'Why did you allocate ₹70,000 to Diya Kapoor?',
-  'Which topics are growing fastest?',
-  'What happens if I increase the budget by 20%?',
-  'Compare selected creators',
-];
-
-function buildEvidenceReply(query, report) {
-  const q = query.toLowerCase();
-  const creators = report.creators || [];
+function getQuickPrompts(report) {
+  const creators = report?.creators || [];
   const selected = creators.filter((c) => c.selectedInPlan);
   const rejected = creators.filter((c) => !c.selectedInPlan);
+  const prompts = [];
 
-  // Check if user asks about a specific creator ID or name
-  const mentionedCreator = creators.find(
+  if (rejected.length > 0) {
+    prompts.push(`Why was ${rejected[0].id} rejected?`);
+  }
+  if (selected.length > 0) {
+    prompts.push(`Why was ${selected[0].id} allocated ${formatFullINR(selected[0].allocatedBudget)}?`);
+  }
+  prompts.push('Which topics are growing fastest?');
+  prompts.push('What happens if I increase the budget by 20%?');
+  prompts.push('Compare selected creators');
+  return prompts;
+}
+
+function buildLocalFallbackReply(query, report) {
+  const q = query.toLowerCase();
+  const creators = report?.creators || [];
+  const selected = creators.filter((c) => c.selectedInPlan);
+  const bp = report?.budgetPlanner || {};
+
+  const mentioned = creators.find(
     (c) => q.includes(c.id.toLowerCase()) || q.includes(c.name.toLowerCase().split(' ')[0])
   );
-
-  if (mentionedCreator) {
-    if (!mentionedCreator.selectedInPlan) {
-      const avgSelectedScore =
-        selected.length > 0
-          ? Math.round(selected.reduce((s, c) => s + c.predictedPerformance, 0) / selected.length)
-          : 85;
-      return {
-        text: `${mentionedCreator.name} (${mentionedCreator.id}) was not selected. ${mentionedCreator.rejectionEvidence || mentionedCreator.reason}`,
-        creatorCard: mentionedCreator,
-        chartType: 'bar',
-        chartTitle: 'Performance & Risk Comparison',
-        chartData: [
-          { name: mentionedCreator.id, score: mentionedCreator.predictedPerformance, fill: '#F47735' },
-          { name: 'Selected Avg', score: avgSelectedScore, fill: '#168B59' },
-        ],
-        note: `Flagged by ${mentionedCreator.rejectionAgent || 'Campaign Auditor'} · Anomaly Score: ${mentionedCreator.anomalyScore}/100`,
-      };
-    }
-
+  if (mentioned) {
     return {
-      text: `${mentionedCreator.name} (${mentionedCreator.id}) was selected with an allocation of ${formatFullINR(mentionedCreator.allocatedBudget)}. ${mentionedCreator.selectionReason || mentionedCreator.reason}`,
-      creatorCard: mentionedCreator,
-      chartType: 'bar',
-      chartTitle: 'Prediction Interval (Est. Reach)',
-      chartData: [
-        { name: 'Lower (80%)', score: Math.round(mentionedCreator.predictionLower / 1000), fill: '#747B76' },
-        { name: 'Predicted', score: Math.round(mentionedCreator.predictedReach / 1000), fill: '#168B59' },
-        { name: 'Upper (80%)', score: Math.round(mentionedCreator.predictionUpper / 1000), fill: '#F47735' },
-      ],
-      note: `Values in thousands (K) · Engagement: ${mentionedCreator.predictedEngagement}% · Risk: ${mentionedCreator.riskLevel}`,
+      text: mentioned.selectedInPlan
+        ? `${mentioned.name} (${mentioned.id}) was selected for ${formatFullINR(mentioned.allocatedBudget)}. ${mentioned.selectionReason || mentioned.reason}`
+        : `${mentioned.name} (${mentioned.id}) was excluded. ${mentioned.rejectionEvidence || mentioned.reason}`,
+      creatorCard: mentioned,
+      note: `Grounded analysis · Anomaly Risk: ${mentioned.anomalyScore}/100`,
     };
   }
-
-  if (q.includes('20%') || q.includes('increase') || q.includes('budget')) {
+  if (q.includes('20%') || q.includes('increase')) {
     return {
-      text: report.budgetPlanner.budgetExplanations.sensitivity20Percent,
-      chartType: 'pie',
-      chartTitle: 'Current Platform Allocation',
-      chartData: report.budgetPlanner.platformAllocation.map((p) => ({
-        name: p.platform,
-        value: p.amount,
-        fill: p.color,
-      })),
-      tableRows: selected.map((c) => ({
-        label: `${c.name} (${c.id})`,
-        col1: formatFullINR(c.allocatedBudget),
-        col2: `${formatCompact(c.predictedReach)} reach`,
-      })),
-      note: `Allocated: ${formatFullINR(report.budgetPlanner.allocatedBudget)} of ${formatFullINR(report.budgetPlanner.totalBudget)}`,
+      text: bp?.budgetExplanations?.sensitivity20Percent || 'Sensitivity data unavailable.',
+      note: `Allocated: ${formatFullINR(bp.allocatedBudget || 0)} of ${formatFullINR(bp.totalBudget || 0)}`,
     };
   }
-
-  if (q.includes('topic') || q.includes('trend') || q.includes('growing')) {
-    const topics = report.trendScout.topics || [];
-    if (topics.length === 0) {
-      return {
-        text: 'Topic-level breakdown data is unavailable for this campaign.',
-      };
-    }
-    return {
-      text: report.trendScout.summaryExplanation,
-      chartType: 'bar',
-      chartTitle: 'Predicted 4-Week Topic Growth (%)',
-      chartData: topics.map((t) => ({
-        name: t.topic.split(' ')[0],
-        score: t.predicted4WeekGrowth,
-        fill: t.recommended ? '#168B59' : '#D95D24',
-      })),
-      tableRows: topics.map((t) => ({
-        label: t.topic,
-        col1: `${t.weeklyGrowthRate > 0 ? '+' : ''}${t.weeklyGrowthRate}% wk`,
-        col2: `${t.relevanceScore}/100 rel.`,
-      })),
-    };
-  }
-
-  if (q.includes('risk') || q.includes('flag') || q.includes('audit')) {
-    return {
-      text: `Campaign Auditor evaluated ${creators.length} creators. ${rejected.filter((c) => c.riskLevel !== 'Low').length} creators were excluded due to elevated anomaly scores or content mismatch.`,
-      tableRows: creators.map((c) => ({
-        label: `${c.name} (${c.id})`,
-        col1: `Risk: ${c.riskLevel} (${c.anomalyScore})`,
-        col2: c.selectedInPlan ? 'Selected' : 'Excluded',
-      })),
-      note: 'Our models prioritise lower anomaly risk and higher topic relevance for stable ROAS.',
-    };
-  }
-
-  // Default: compare selected creators
-  if (selected.length === 0) {
-    return {
-      text: 'Detailed creator comparison data is unavailable for this campaign.',
-    };
-  }
-
   return {
-    text: report.budgetPlanner.budgetExplanations.whyCombination,
-    chartType: 'bar',
-    chartTitle: 'Selected Creators — Predicted Performance',
-    chartData: selected.map((c) => ({
-      name: c.id,
-      score: c.predictedPerformance,
-      fill: c.platform === 'YouTube' ? '#168B59' : '#F47735',
-    })),
+    text: bp?.budgetExplanations?.whyCombination || 'Summary unavailable.',
     tableRows: selected.map((c) => ({
-      label: `${c.name} (${c.platform})`,
+      label: `${c.name} (${c.id})`,
       col1: formatFullINR(c.allocatedBudget),
-      col2: `${c.predictedPerformance}/100`,
+      col2: c.estimatedCPM != null ? `CPM ₹${c.estimatedCPM}` : `${formatCompact(c.predictedReach)} views`,
     })),
-    note: `Total Est. Reach: ${formatCompact(report.budgetPlanner.predictedTotalReach)} · Est. ROAS: ${report.budgetPlanner.estimatedROAS}x`,
+    note: 'Offline grounded report summary',
   };
 }
 
 export function SpendItRightChat({ report }) {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const quickPrompts = useMemo(() => getQuickPrompts(report), [report]);
   const [messages, setMessages] = useState(() => [
     {
       id: 'welcome',
       role: 'assistant',
-      ...buildEvidenceReply('Why was Creator C102 rejected?', report),
-      promptEcho: null,
+      text: `Ask me about campaign #${report?.campaign?.id || ''} — why specific creators were picked or excluded, CPM, audit risks, topic growth, or the +20% OR-Tools budget sensitivity.`,
+      note: 'Grounded Q&A using live model outputs (no LLM key configured)',
     },
   ]);
 
-  const handleSend = (textToSend) => {
+  const handleSend = async (textToSend) => {
     const query = (textToSend ?? input).trim();
-    if (!query) return;
+    if (!query || sending) return;
     const userMsg = { id: `u-${Date.now()}`, role: 'user', text: query };
-    const reply = buildEvidenceReply(query, report);
-    const botMsg = { id: `a-${Date.now() + 1}`, role: 'assistant', ...reply };
-    setMessages((prev) => [...prev, userMsg, botMsg]);
+    setMessages((prev) => [...prev, userMsg]);
     if (!textToSend) setInput('');
+    setSending(true);
+
+    try {
+      const reply = await askCampaignChat(query, report);
+      setMessages((prev) => [...prev, { id: `a-${Date.now() + 1}`, role: 'assistant', ...reply }]);
+    } catch {
+      const fallback = buildLocalFallbackReply(query, report);
+      setMessages((prev) => [...prev, { id: `a-${Date.now() + 1}`, role: 'assistant', ...fallback }]);
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
     <>
-      {/* Floating Button */}
       {!open && (
         <button
           onClick={() => setOpen(true)}
-          aria-label="Open Spend It Right AI Assistant"
+          aria-label="Open Campaign Q&A Assistant"
           className="fixed bottom-6 right-6 z-40 group flex items-center gap-2.5 rounded-full bg-gradient-to-r from-[#F47735] to-[#168B59] p-1 pr-4 text-white shadow-[0_10px_28px_rgba(244,119,53,0.35)] transition hover:scale-105"
         >
           <span className="relative flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#F47735]">
             <Bot className="h-6 w-6" />
             <span className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-white bg-[#168B59] animate-pulse" />
           </span>
-          <span className="font-display text-xs font-bold tracking-tight">Ask AI</span>
+          <span className="font-display text-xs font-bold tracking-tight">Ask Report</span>
         </button>
       )}
 
-      {/* Slide-over Chat Panel */}
       {open && (
         <aside className="fixed bottom-4 right-4 top-20 z-50 flex w-[calc(100vw-2rem)] max-w-[400px] flex-col overflow-hidden rounded-2xl border border-[#EAECE8] bg-white shadow-2xl">
-          {/* Header */}
           <div className="flex items-center justify-between border-b border-[#EAECE8] bg-gradient-to-r from-[#FFF1E8] to-[#EAF6EF] px-4 py-3.5">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#F47735] to-[#D95D24] text-white shadow-xs">
                 <Bot className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="font-display text-sm font-bold text-[#202522]">Spend It Right AI</h3>
+                <h3 className="font-display text-sm font-bold text-[#202522]">Campaign Report Q&amp;A</h3>
                 <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#168B59]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#168B59]" />
-                  Online · Context: #{report.campaign.id}
+                  Grounded · #{report?.campaign?.id}
                 </div>
               </div>
             </div>
             <button
               onClick={() => setOpen(false)}
               className="rounded-lg p-1.5 text-[#747B76] hover:bg-white/70"
-              aria-label="Close AI assistant"
+              aria-label="Close assistant"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Messages */}
           <div className="flex-1 space-y-3.5 overflow-y-auto bg-[#FAFAF7] p-4">
             {messages.map((msg) => {
               if (msg.role === 'user') {
@@ -241,15 +171,15 @@ export function SpendItRightChat({ report }) {
                         </div>
                         <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
                           <div className="rounded-lg bg-white p-1.5 border border-[#EAECE8]">
-                            <div className="text-[10px] text-[#747B76]">Pred. Reach</div>
+                            <div className="text-[10px] text-[#747B76]">Est. Views</div>
                             <div className="font-bold tabular-nums text-[#202522]">
                               {formatCompact(msg.creatorCard.predictedReach)}
                             </div>
                           </div>
                           <div className="rounded-lg bg-white p-1.5 border border-[#EAECE8]">
-                            <div className="text-[10px] text-[#747B76]">Engagement</div>
+                            <div className="text-[10px] text-[#747B76]">Est. CPM</div>
                             <div className="font-bold tabular-nums text-[#202522]">
-                              {msg.creatorCard.predictedEngagement}%
+                              {msg.creatorCard.estimatedCPM != null ? `₹${msg.creatorCard.estimatedCPM}` : 'N/A'}
                             </div>
                           </div>
                           <div className="rounded-lg bg-white p-1.5 border border-[#EAECE8]">
@@ -330,9 +260,8 @@ export function SpendItRightChat({ report }) {
             })}
           </div>
 
-          {/* Suggested Prompts */}
           <div className="flex gap-1.5 overflow-x-auto border-t border-[#EAECE8] bg-white px-3 py-2">
-            {QUICK_PROMPTS.map((qp) => (
+            {quickPrompts.map((qp) => (
               <button
                 key={qp}
                 onClick={() => handleSend(qp)}
@@ -343,7 +272,6 @@ export function SpendItRightChat({ report }) {
             ))}
           </div>
 
-          {/* Input Bar */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -355,13 +283,14 @@ export function SpendItRightChat({ report }) {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything about your campaign..."
+              placeholder="Ask about creators, CPM, risks, or +20% budget..."
               className="flex-1 rounded-xl border border-[#EAECE8] bg-[#FAFAF7] px-3 py-2 text-xs text-[#202522] outline-none focus:border-[#F47735]"
             />
             <button
               type="submit"
+              disabled={sending}
               aria-label="Send message"
-              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F47735] text-white transition hover:bg-[#D95D24]"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F47735] text-white transition hover:bg-[#D95D24] disabled:opacity-60"
             >
               <Send className="h-4 w-4" />
             </button>

@@ -9,6 +9,7 @@ Wires together:
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import os
 import sys
@@ -28,9 +29,16 @@ os.environ.setdefault("SIR_ROOT", str(SIR_ROOT))
 if str(SIR_ROOT) not in sys.path:
     sys.path.insert(0, str(SIR_ROOT))
 
-from sir import audit, common, inference, planner, topic_refinement, trend  # noqa: E402
+from sir import audit, common, inference, intel, planner, trend  # noqa: E402
+from sir.prepare import vector as build_intel_vector  # noqa: E402
 
-app = FastAPI(title="Spend It Right ML API", version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_event()
+    yield
+
+
+app = FastAPI(title="Spend It Right ML API", version="1.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -49,18 +57,27 @@ class CampaignAnalyzeRequest(BaseModel):
     targetAudience: str = "18-35 years"
     industry: str = "Consumer Tech"
     targetLocation: str = "India"
-    budget: int = Field(default=200000, ge=10000)
+    budget: int = Field(default=500000, ge=20000)
     platforms: List[str] = Field(default_factory=lambda: ["YouTube"])
     durationDays: int = 30
     riskTolerance: float = Field(default=0.3, ge=0.0, le=1.0)
+
+
+class ChatRequest(BaseModel):
+    query: str
+    report: dict[str, Any]
 
 
 class RuntimeState:
     engine: inference.Engine
     topic_classifier: Any
     classifier_meta: dict
+    topic_policy: dict
     eval_date: pd.Timestamp
     encoder_ready: bool = False
+    eligible_by_topic: dict[str, list[str]] = {}
+    followers_map: dict[str, int] = {}
+    recent_posts_by_creator: dict[str, pd.DataFrame] = {}
 
 
 state = RuntimeState()
@@ -80,38 +97,40 @@ def _pretty_topic(slug: str) -> str:
     return special.get(slug, slug.replace("_", " ").title())
 
 
-@app.on_event("startup")
 def startup_event() -> None:
     state.engine = inference.Engine()
     meta_path = SIR_ROOT / "outputs" / "topic_refinement" / "classifier_metadata.json"
+    policy_path = SIR_ROOT / "outputs" / "topic_refinement" / "topic_policy.json"
     clf_path = SIR_ROOT / "outputs" / "topic_refinement" / "topic_classifier.pkl"
     state.classifier_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    state.topic_policy = (
+        json.loads(policy_path.read_text(encoding="utf-8")) if policy_path.exists() else {}
+    )
     state.topic_classifier = joblib.load(clf_path)
 
     # Pin E5 encoder revision to the exact one used during topic classifier training
     rev = state.classifier_meta.get("model_revision") or state.engine.ab.get("encoder_revision")
     audit.pin_revision(rev)
-    # Warm up encoder so first request is fast
     audit.encoder()
     state.encoder_ready = True
 
     cfg = state.engine.cfg
     _, test_start, test_end = common.dates(cfg)
-    # Latest valid historical evaluation date with a full 28-day outcome window
     state.eval_date = min(test_end - pd.Timedelta(days=28), test_end)
     if state.eval_date < test_start:
         state.eval_date = test_start
 
     # Single-pass pre-indexing of eligible creators per topic & their last-30-post slices (<1s startup)
-    state.eligible_by_topic: dict[str, list[str]] = {}
-    state.followers_map: dict[str, int] = state.engine.c.set_index("creator_id").followers.to_dict()
+    state.eligible_by_topic = {}
+    state.followers_map = state.engine.c.set_index("creator_id").followers.to_dict()
     valid_cids = set(state.followers_map)
     p_before = state.engine.p[state.engine.p.date < state.eval_date]
     d_minus_7 = state.eval_date - pd.Timedelta(days=7)
     d_minus_28 = state.eval_date - pd.Timedelta(days=28)
-    state.recent_posts_by_creator: dict[str, pd.DataFrame] = {}
+    state.recent_posts_by_creator = {}
 
-    for cid, g in p_before.groupby("creator_id"):
+    for raw_cid, g in p_before.groupby("creator_id"):
+        cid = str(raw_cid)
         if cid not in valid_cids:
             continue
         if (g.date <= d_minus_7).sum() < 10 or (g.date >= d_minus_28).sum() < 3:
@@ -135,8 +154,10 @@ def health() -> dict:
         "encoder_revision": state.classifier_meta.get("model_revision"),
         "eval_date": str(state.eval_date.date()),
         "models": ["topic_classifier.pkl", "trend.pkl", "intel.pkl", "audit.pkl"],
-        "creators_count": int(len(state.engine.c)),
-        "posts_count": int(len(state.engine.p)),
+        "supported_platforms": ["YouTube"],
+        "creators_count": len(state.engine.c),
+        "eligible_creators_count": len(state.recent_posts_by_creator),
+        "posts_count": len(state.engine.p),
     }
 
 
@@ -146,7 +167,7 @@ def _classify_campaign_topics(req: CampaignAnalyzeRequest) -> list[dict]:
         f"{req.name}. {req.product}. {req.industry}. "
         f"{req.objective}. {req.description}. Audience: {req.targetAudience}."
     )
-    enc = audit.encoder()
+    enc: Any = audit.encoder()
     vec = enc.encode(
         ["query: " + text],
         normalize_embeddings=True,
@@ -159,7 +180,7 @@ def _classify_campaign_topics(req: CampaignAnalyzeRequest) -> list[dict]:
             "slug": cls,
             "label": _pretty_topic(cls),
             "prob": float(p),
-            "relevanceScore": int(round(min(99, max(5, p * 100 * 2.2)))),
+            "relevanceScore": round(min(99, max(1, p * 100))),
         }
         for cls, p in zip(classes, probs)
         if cls != "general"
@@ -168,8 +189,10 @@ def _classify_campaign_topics(req: CampaignAnalyzeRequest) -> list[dict]:
     return scored
 
 
-def _topic_weekly_series(topic_slug: str, d: pd.Timestamp, growth_ratio: float) -> tuple[list[dict], int]:
-    """Build 4-week historical + 4-week predicted series for a topic from posts.csv."""
+def _topic_weekly_series(
+    topic_slug: str, d: pd.Timestamp, growth_ratio: float
+) -> tuple[list[dict], int]:
+    """Build 4-week historical + 4-week predicted post counts for a topic from posts.csv."""
     p = state.engine.p
     window_start = d - pd.Timedelta(days=28)
     sub = p[(p.date >= window_start) & (p.date < d) & (p.topic.str.contains(topic_slug, regex=False))]
@@ -177,7 +200,7 @@ def _topic_weekly_series(topic_slug: str, d: pd.Timestamp, growth_ratio: float) 
     for w in range(4):
         w_start = window_start + pd.Timedelta(days=7 * w)
         w_end = w_start + pd.Timedelta(days=7)
-        cnt = int(((sub.date >= w_start) & (sub.date < w_end)).sum())
+        cnt = ((sub.date >= w_start) & (sub.date < w_end)).sum()
         views_sum = int(sub.loc[(sub.date >= w_start) & (sub.date < w_end), "views"].sum())
         weekly_counts.append((cnt, views_sum))
 
@@ -185,14 +208,12 @@ def _topic_weekly_series(topic_slug: str, d: pd.Timestamp, growth_ratio: float) 
     last_val = max(1, weekly_counts[-1][0])
     series = []
     for idx, (cnt, _) in enumerate(weekly_counts):
-        label = f"W-{4 - idx}"
-        pt = {"week": label, "historical": cnt}
+        pt = {"week": f"W-{4 - idx}", "historical": cnt}
         if idx == 3:
             pt["predicted"] = cnt
         series.append(pt)
 
-    # Smooth 4-week forecast using trend.pkl's predicted growth ratio
-    step_factor = max(0.5, float(growth_ratio)) ** 0.25
+    step_factor = max(0.5, growth_ratio) ** 0.25
     cur = float(last_val)
     for w in range(1, 5):
         cur = cur * step_factor
@@ -201,19 +222,79 @@ def _topic_weekly_series(topic_slug: str, d: pd.Timestamp, growth_ratio: float) 
     return series, hist_vol
 
 
+def _rank_affordable_by_intel(
+    affordable_ids: list[str], d: pd.Timestamp, max_candidates: int = 36
+) -> list[str]:
+    """Pre-rank all affordable eligible creators using fast intel.pkl view-per-rupee
+    estimates across every price tier so larger budgets always consider higher-tier creators."""
+    if len(affordable_ids) <= max_candidates:
+        return affordable_ids
+
+    d_minus_7 = d - pd.Timedelta(days=7)
+    valid_cids: list[str] = []
+    histories: list[Any] = []
+    X: list[Any] = []
+    for cid in affordable_ids:
+        g = state.recent_posts_by_creator.get(cid)
+        if g is None:
+            continue
+        hist = g[g.date <= d_minus_7].views.tail(10).to_numpy()
+        if len(hist) < 3:
+            continue
+        valid_cids.append(cid)
+        histories.append(hist)
+        X.append(build_intel_vector(hist))
+
+    if not valid_cids:
+        return affordable_ids[:max_candidates]
+
+    pred, _, _ = intel.predict(state.engine.ib, X)
+    scored_by_tier: dict[int, list[tuple[float, str]]] = {}
+    for cid, hist, log_ratio in zip(valid_cids, histories, pred):
+        u = float(np.median(hist))
+        est_views = max(0.0, np.exp(float(log_ratio)) * (u + 1.0) - 1.0)
+        tier_cost = common.price(state.followers_map[cid])
+        # Views per rupee ranks candidates fairly within each price tier
+        efficiency = est_views / max(1, tier_cost)
+        scored_by_tier.setdefault(tier_cost, []).append((efficiency, cid))
+
+    # Take top creators from EVERY affordable price tier first, then fill by efficiency
+    chosen: list[str] = []
+    per_tier_quota = max(4, max_candidates // max(1, len(scored_by_tier)))
+    leftovers: list[tuple[float, str]] = []
+    for tier_cost in sorted(scored_by_tier.keys(), reverse=True):
+        items = sorted(scored_by_tier[tier_cost], key=lambda x: -x[0])
+        chosen.extend(cid for _, cid in items[:per_tier_quota])
+        leftovers.extend(items[per_tier_quota:])
+
+    if len(chosen) < max_candidates:
+        leftovers.sort(key=lambda x: -x[0])
+        chosen.extend(cid for _, cid in leftovers[: max_candidates - len(chosen)])
+
+    return chosen[:max_candidates]
+
+
 @app.post("/api/campaigns/analyze")
 def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
     engine = state.engine
     d = state.eval_date
 
+    # Honest platform warning: frozen dataset is YouTube-only
+    requested_non_yt = [p for p in (req.platforms or []) if p.lower() != "youtube"]
+    platform_warning = (
+        f"Note: {', '.join(requested_non_yt)} creator data is not present in the frozen dataset; "
+        "recommendations use verified YouTube creators only."
+        if requested_non_yt
+        else None
+    )
+
     # 1. E5 embedding + topic_classifier.pkl
     ranked_topics = _classify_campaign_topics(req)
-    selected_slugs = [t["slug"] for t in ranked_topics[:3]]
 
-    # Fast lookup using pre-indexed eligible creators per topic.
+    # 2. Fast lookup using pre-indexed eligible creators per topic.
     # Planner enforces: >=4 creators, each cost <= 35% of budget, total cost <= budget.
     followers_map = state.followers_map
-    max_single_cost = (35 * int(req.budget)) // 100
+    max_single_cost = (35 * req.budget) // 100
 
     def _collect_eligible(slugs: list[str]) -> list[str]:
         s = set()
@@ -227,10 +308,11 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
             for cid in cids
             if cid in followers_map and common.price(followers_map[cid]) <= max_single_cost
         )
-        ok = len(affordable_costs) >= 4 and sum(affordable_costs[:4]) <= int(req.budget)
+        ok = len(affordable_costs) >= 4 and sum(affordable_costs[:4]) <= req.budget
         return ok, len(affordable_costs)
 
-    selected_slugs = [t["slug"] for t in ranked_topics[:3]]
+    initial_slugs = [t["slug"] for t in ranked_topics[:3]]
+    selected_slugs = list(initial_slugs)
     eligible_ids = _collect_eligible(selected_slugs)
     feasible, _ = _is_feasible_pool(eligible_ids)
 
@@ -240,6 +322,8 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         eligible_ids = _collect_eligible(selected_slugs)
         feasible, _ = _is_feasible_pool(eligible_ids)
         idx += 1
+
+    topic_expanded = len(selected_slugs) > len(initial_slugs)
 
     if not feasible:
         raise HTTPException(
@@ -256,18 +340,14 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         "audience": req.targetAudience,
         "topics": selected_slugs,
         "avoid": ["news_politics"],
-        "budget": int(req.budget),
+        "budget": req.budget,
     }
 
-    # 2. Trend Scout (trend.pkl)
+    # 3. Trend Scout (trend.pkl) on FULL dataset
     trend_df = trend.rank(engine.tb, engine.p[engine.p.date < d], d)
     trend_map = trend_df.set_index("topic").to_dict("index")
 
-    # Build Trend Scout topic cards (top 4 matched + 1 lower-ranked contrast topic)
-    display_topics = ranked_topics[:4]
-    if len(ranked_topics) > 10:
-        display_topics.append(ranked_topics[10])
-
+    display_topics = ranked_topics[:5]
     topic_cards = []
     agg_hist = [0, 0, 0, 0]
     agg_pred = [0, 0, 0, 0]
@@ -276,8 +356,8 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         t_info = trend_map.get(slug, {"growth": 1.0, "baseline": 1.0})
         growth_ratio = float(t_info["growth"])
         base_ratio = float(t_info["baseline"])
-        pred_4w_pct = int(round((growth_ratio - 1.0) * 100))
-        weekly_pct = int(round((base_ratio - 1.0) * 100))
+        pred_4w_pct = round((growth_ratio - 1.0) * 100)
+        weekly_pct = round((base_ratio - 1.0) * 100)
         series, hist_vol = _topic_weekly_series(slug, d, growth_ratio)
         is_rec = slug in selected_slugs and pred_4w_pct >= -5
 
@@ -286,11 +366,13 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                 agg_hist[w_i] += series[w_i]["historical"]
                 agg_pred[w_i] += series[4 + w_i]["predicted"]
 
+        elig_cnt = len(state.eligible_by_topic.get(slug, ()))
         topic_cards.append(
             {
                 "id": f"top-{i + 1}",
                 "topic": t["label"],
                 "slug": slug,
+                "eligibleCreators": elig_cnt,
                 "historicalVolume": hist_vol,
                 "weeklyGrowthRate": weekly_pct,
                 "predicted4WeekGrowth": pred_4w_pct,
@@ -298,8 +380,8 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                 "classifierConfidence": round(t["prob"] * 100, 1),
                 "recommended": is_rec,
                 "reason": (
-                    f"E5 + Logistic classifier matched '{t['label']}' ({t['prob']*100:.1f}% confidence); "
-                    f"Trend Scout projects {pred_4w_pct:+d}% 4-week momentum."
+                    f"E5 + Logistic score {t['prob']*100:.1f}% ({elig_cnt} eligible YouTube creator(s)); "
+                    f"Trend Scout projects {pred_4w_pct:+d}% 4-week growth ratio."
                 ),
                 "series": series,
             }
@@ -313,35 +395,53 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         for i in range(4)
     ]
 
-    # 3. Run real models (intel.pkl + audit.pkl + trend.pkl + OR-Tools planner)
-    # Build fast candidate pool using each creator's last 30 posts so E5 audit scoring completes in seconds,
-    # while keeping full history for Trend Scout (trend.pkl).
-    affordable_ids = sorted(
-        [
-            cid
-            for cid in eligible_ids
-            if cid in state.recent_posts_by_creator
-            and common.price(followers_map[cid]) <= max_single_cost
-        ],
-        key=lambda cid: common.price(followers_map[cid]),
-    )[:14]
+    # 4. Run real models (intel.pkl + audit.pkl + OR-Tools planner)
+    # Include ALL affordable eligible creators across every price tier (no cheapest-14 cap!).
+    all_affordable_ids = [
+        cid
+        for cid in eligible_ids
+        if cid in state.recent_posts_by_creator
+        and common.price(followers_map[cid]) <= max_single_cost
+    ]
+    candidate_ids = _rank_affordable_by_intel(all_affordable_ids, d, max_candidates=36)
     fast_p = pd.concat(
-        [state.recent_posts_by_creator[cid] for cid in affordable_ids],
+        [state.recent_posts_by_creator[cid] for cid in candidate_ids],
         ignore_index=True,
     )
-    rows = engine.candidates(d, brief, p=fast_p, ids=affordable_ids)
-    # Overwrite growth ratio using full-dataset Trend Scout forecast (trend_map)
+    rows = engine.candidates(d, brief, p=fast_p, ids=candidate_ids)
+
+    # Apply FULL-dataset Trend Scout growth ratio to every candidate
     for r in rows:
         t_list = r.get("topics") or []
         if t_list:
-            r["growth"] = float(np.mean([float(trend_map.get(t, {}).get("growth", 1.0)) for t in t_list]))
+            r["growth"] = float(
+                np.mean([float(trend_map.get(t, {}).get("growth", 1.0)) for t in t_list])
+            )
+
     try:
-        plan_rows, solver_status = planner.optimize(rows, int(req.budget), risk=req.riskTolerance)
+        plan_rows, solver_status = planner.optimize(rows, req.budget, risk=req.riskTolerance)
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Could not find a feasible creator mix for ₹{req.budget:,}: {exc}",
         ) from exc
+
+    # Real +20% budget sensitivity run through OR-Tools CP-SAT
+    sensitivity_budget = round(req.budget * 1.2)
+    sens_text = f"Budget sensitivity at ₹{sensitivity_budget:,} (+20%) could not be solved with current candidate pool."
+    try:
+        sens_plan, sens_status = planner.optimize(rows, sensitivity_budget, risk=req.riskTolerance)
+        sens_reach = round(sum(r["central"] * r["posts"] for r in sens_plan))
+        base_reach = round(sum(r["central"] * r["posts"] for r in plan_rows))
+        diff_reach = sens_reach - base_reach
+        diff_pct = (100.0 * diff_reach / base_reach) if base_reach > 0 else 0.0
+        sens_text = (
+            f"Re-running OR-Tools ({sens_status}) at ₹{sensitivity_budget:,} (+20%) selects "
+            f"{len(sens_plan)} creator(s) ({sum(r['posts'] for r in sens_plan)} posts) for "
+            f"{sens_reach:,} estimated views ({diff_reach:+,} views, {diff_pct:+.1f}% vs current plan)."
+        )
+    except ValueError:
+        pass
 
     selected_cids = {r["creator_id"] for r in plan_rows}
     for r in plan_rows:
@@ -358,44 +458,32 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         key=lambda c: -planner.utility(c, req.riskTolerance),
     )[:5]
 
-    plan_res = {
-        "plan": plan_rows,
-        "rejected": rejected_rows,
-        "status": solver_status,
-        "spent": sum(r["cost"] for r in plan_rows),
-        "unspent": int(req.budget) - sum(r["cost"] for r in plan_rows),
-        "central_total": sum(r["central"] * r["posts"] for r in plan_rows),
-        "usual_total": sum(r["usual"] * r["posts"] for r in plan_rows),
-        "low_scenario": sum(r["low"] * r["posts"] for r in plan_rows),
-        "high_scenario": sum(r["high"] * r["posts"] for r in plan_rows),
-    }
-
-    all_candidates = list(plan_res["plan"]) + list(plan_res["rejected"])
-    selected_map = {r["creator_id"]: r for r in plan_res["plan"]}
+    all_candidates = list(plan_rows) + list(rejected_rows)
+    selected_map = {r["creator_id"]: r for r in plan_rows}
     creator_meta = engine.c.set_index("creator_id").to_dict("index")
-    posts_before_d = fast_p
 
-    # Sort candidates: selected first (by allocated cost desc), then top rejected from planner
-    unselected = list(plan_res["rejected"])[:4]
-    ordered_cids = [r["creator_id"] for r in sorted(plan_res["plan"], key=lambda x: -x["cost"])] + [
-        c["creator_id"] for c in unselected
+    ordered_cids = [r["creator_id"] for r in sorted(plan_rows, key=lambda x: -x["cost"])] + [
+        c["creator_id"] for c in rejected_rows[:4]
     ]
 
-    max_central = max((c["central"] for c in all_candidates if c["central"] > 0), default=1.0)
     topic_rel_map = {t["slug"]: t["relevanceScore"] for t in ranked_topics}
+    max_utility = max(
+        (planner.utility(c, req.riskTolerance) for c in all_candidates),
+        default=1,
+    ) or 1
 
     creator_cards = []
     for cid in ordered_cids:
         is_sel = cid in selected_map
         row = selected_map[cid] if is_sel else next(c for c in all_candidates if c["creator_id"] == cid)
         meta = creator_meta.get(cid, {})
-        category = str(meta.get("category", "Creator"))
+        category = str(meta.get("category", "YouTube Creator"))
         posts_count = int(row.get("posts", 1))
         rate_per_post = common.price(row["followers"])
-        est_cost = int(row["cost"]) if is_sel else int(rate_per_post)
+        est_cost = row["cost"] if is_sel else rate_per_post
 
         # Build 6-point anomaly trace from creator's recent posts
-        cg = posts_before_d[posts_before_d.creator_id == cid].tail(6)
+        cg = fast_p[fast_p.creator_id == cid].tail(6)
         usual_k = round(float(row["usual"]) / 1000.0, 1)
         anomaly_series = [
             {
@@ -407,21 +495,25 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
         ]
 
         risk_val = float(row["risk"])
-        anomaly_score = int(round(risk_val * 100))
+        anomaly_score = round(risk_val * 100)
         risk_level = "High" if risk_val >= 0.7 else ("Medium" if risk_val >= 0.4 else "Low")
         ev = row.get("evidence", {})
         jump_val = float(ev.get("jump", 0.0))
         gap_val = float(ev.get("gap", 0.0))
         shift_val = float(ev.get("shift", 0.0))
 
-        rel_scores = [topic_rel_map.get(t, 70) for t in row.get("topics", [])]
-        topic_rel = int(round(sum(rel_scores) / len(rel_scores))) if rel_scores else 70
+        rel_scores = [topic_rel_map.get(t, 0) for t in row.get("topics", [])]
+        topic_rel = round(sum(rel_scores) / len(rel_scores)) if rel_scores else 0
 
-        perf_score = int(round(min(98, max(35, (row["central"] / max_central) * 65 + (1 - risk_val) * 35))))
-        pred_reach = int(round(row["central"] * posts_count))
-        pred_low = int(round(row["low"] * posts_count))
-        pred_high = int(round(row["high"] * posts_count))
-        eng_rate = round(min(8.5, max(1.8, (row["central"] / max(1, row["followers"])) * 100 * 0.12 + 2.1)), 2)
+        pred_reach = round(row["central"] * posts_count)
+        pred_low = round(row["low"] * posts_count)
+        pred_high = round(row["high"] * posts_count)
+        est_cpm = (
+            round(1000.0 * est_cost / pred_reach, 1) if pred_reach > 0 else None
+        )
+        raw_utility = planner.utility(row, req.riskTolerance)
+        # Normalize planner utility (0-100) relative to best candidate in this optimization run
+        utility_index = round(min(100, max(0, 100.0 * raw_utility / max_utility)))
 
         audit_findings = [
             f"Jump index: {jump_val:.2f}, Gap index: {gap_val:.2f}, Semantic shift: {shift_val:.2f}",
@@ -439,23 +531,28 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                 "platform": "YouTube",
                 "followers": int(row["followers"]),
                 "historicalAvgViews": int(round(row["usual"])),
-                "predictedPerformance": perf_score,
+                "predictedPerformance": utility_index,
+                "plannerUtility": raw_utility,
                 "predictedReach": pred_reach,
-                "predictedEngagement": eng_rate,
+                "predictedEngagement": None,  # Not modeled: frozen dataset has views & followers only
+                "estimatedCPM": est_cpm,
                 "predictionLower": pred_low,
                 "predictionUpper": pred_high,
                 "estimatedCost": est_cost,
-                "ratePerPost": int(rate_per_post),
+                "ratePerPost": rate_per_post,
                 "posts": posts_count,
                 "topicRelevance": topic_rel,
                 "recommended": is_sel or (risk_val < 0.5 and row["central"] > 0),
-                "reason": row.get(
-                    "reason",
-                    f"Estimated {pred_reach:,} views across {posts_count} post(s) with {risk_level} audit risk.",
+                "reason": (
+                    f"Intel est. {int(round(row['central'])):,} views/post "
+                    f"({int(round(row['low'])):,}–{int(round(row['high'])):,} 80% interval), "
+                    f"CPM ₹{est_cpm:.1f}, Audit risk {anomaly_score}/100."
+                    if est_cpm is not None
+                    else f"Intel est. {int(round(row['central'])):,} views/post, Audit risk {anomaly_score}/100."
                 ),
                 "anomalyScore": anomaly_score,
                 "contentRelevance": topic_rel,
-                "historicalConsistency": max(15, 100 - anomaly_score),
+                "historicalConsistency": max(0, 100 - anomaly_score),
                 "suspiciousGrowthSpikes": jump_val > 1.5 or risk_val >= 0.6,
                 "unusualPatterns": (
                     f"Spike/shift signal (jump={jump_val:.2f}, shift={shift_val:.2f})"
@@ -469,28 +566,42 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                 "selectedInPlan": is_sel,
                 "selectionReason": (
                     f"Selected for {posts_count} post(s) at ₹{rate_per_post:,}/post "
-                    f"(CPM ₹{row['estimated_cost_per_1000_views']:.1f}) with {risk_level} risk."
-                    if is_sel and row.get("estimated_cost_per_1000_views")
-                    else row.get("reason", "")
+                    f"(CPM ₹{est_cpm:.1f}, Utility {raw_utility:,}) with {risk_level} risk."
+                    if is_sel and est_cpm is not None
+                    else (
+                        f"Not selected by OR-Tools under ₹{req.budget:,} cap "
+                        f"(Utility {raw_utility:,}, Risk {anomaly_score}/100)."
+                    )
                 ),
                 "rejectionAgent": "Campaign Auditor" if risk_val >= 0.5 else "Budget Planner",
                 "rejectionEvidence": (
-                    f"Audit risk {anomaly_score}/100 or lower utility-per-rupee under ₹{req.budget:,} cap."
+                    f"Audit risk {anomaly_score}/100 (jump={jump_val:.2f}, shift={shift_val:.2f}) "
+                    f"with Utility {raw_utility:,} under ₹{req.budget:,} cap."
                 ),
             }
         )
 
-    spent = int(plan_res["spent"])
-    unspent = int(plan_res["unspent"])
-    total_reach = int(round(plan_res["central_total"]))
-    avg_eng = round(
-        sum(c["predictedEngagement"] for c in creator_cards if c["selectedInPlan"])
-        / max(1, len(plan_res["plan"])),
-        2,
-    )
-    avg_risk = sum(r["risk"] for r in plan_res["plan"]) / max(1, len(plan_res["plan"]))
+    spent = sum(r["cost"] for r in plan_rows)
+    unspent = req.budget - spent
+    total_reach = round(sum(r["central"] * r["posts"] for r in plan_rows))
+    usual_total = round(sum(r["usual"] * r["posts"] for r in plan_rows))
+    low_total = round(sum(r["low"] * r["posts"] for r in plan_rows))
+    high_total = round(sum(r["high"] * r["posts"] for r in plan_rows))
+    avg_risk = sum(r["risk"] for r in plan_rows) / max(1, len(plan_rows))
     risk_adj_score = round((1.0 - avg_risk) * 100, 1)
-    est_roas = round(min(6.5, max(1.5, (total_reach * 0.0012) / max(1, spent / 1000))), 2)
+    blended_cpm = round(1000.0 * spent / total_reach, 1) if total_reach > 0 else None
+
+    warnings: list[str] = [
+        "Predictions are historical snapshot view proxies (80% conformal intervals), not live campaign actuals.",
+        "Rate-card pricing uses fixed follower-band tiers, not live creator quotes.",
+    ]
+    if platform_warning:
+        warnings.insert(0, platform_warning)
+    if topic_expanded:
+        warnings.append(
+            f"Topics were broadened from {', '.join(_pretty_topic(s) for s in initial_slugs)} "
+            f"to {len(selected_slugs)} topics to guarantee ≥4 budget-feasible creators."
+        )
 
     campaign_id = f"CMP-{uuid.uuid4().hex[:4].upper()}"
     return {
@@ -503,12 +614,14 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
             "targetAudience": req.targetAudience,
             "industry": req.industry,
             "targetLocation": req.targetLocation,
-            "budget": int(req.budget),
-            "platforms": req.platforms or ["YouTube"],
-            "durationDays": int(req.durationDays),
+            "budget": req.budget,
+            "platforms": ["YouTube"],
+            "durationDays": req.durationDays,
             "createdAt": pd.Timestamp.utcnow().strftime("%Y-%m-%d"),
             "status": "Planned",
+            "source": "live-models",
         },
+        "warnings": warnings,
         "agentStatus": {
             "trendScout": "Completed",
             "influencerIntel": "Completed",
@@ -516,30 +629,34 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
             "budgetPlanner": "Completed",
         },
         "trendScout": {
-            "identifiedTopics": [t["label"] for t in ranked_topics[:4]],
+            "identifiedTopics": [_pretty_topic(s) for s in selected_slugs[:5]],
             "summaryExplanation": (
                 f"E5 embeddings (multilingual-e5-small) + topic_classifier.pkl mapped your brief to "
                 f"{', '.join(t['label'] for t in ranked_topics[:3])}. "
-                f"Trend Scout (trend.pkl) evaluated 4-week growth momentum across {len(eligible_ids)} eligible creators."
+                f"Trend Scout (trend.pkl) evaluated 4-week growth momentum across {len(all_affordable_ids)} "
+                f"budget-feasible creators ({len(candidate_ids)} scored across price tiers)."
             ),
             "historicalVsPredictedSeries": historical_vs_predicted,
             "topics": topic_cards,
         },
         "creators": creator_cards,
         "budgetPlanner": {
-            "totalBudget": int(req.budget),
+            "totalBudget": req.budget,
             "allocatedBudget": spent,
             "remainingBudget": unspent,
-            "selectedCreatorCount": len(plan_res["plan"]),
+            "selectedCreatorCount": len(plan_rows),
             "predictedTotalReach": total_reach,
-            "lowScenario": int(round(plan_res["low_scenario"])),
-            "highScenario": int(round(plan_res["high_scenario"])),
-            "expectedEngagementRate": avg_eng,
-            "estimatedROAS": est_roas,
+            "historicalUsualViews": usual_total,
+            "lowScenario": low_total,
+            "highScenario": high_total,
+            "blendedCPM": blended_cpm,
+            "expectedEngagementRate": None,  # Not modeled in frozen dataset
+            "estimatedROAS": None,  # Not modeled in frozen dataset
             "riskAdjustedScore": risk_adj_score,
-            "optimizationStatus": str(plan_res["status"]).title(),
+            "optimizationStatus": solver_status.title(),
             "constraintsSatisfied": [
                 f"Total spend ₹{spent:,} ≤ ₹{req.budget:,} budget cap",
+                f"{len(candidate_ids)} of {len(all_affordable_ids)} affordable creators evaluated across price tiers",
                 "Minimum 4 creators selected (OR-Tools CP-SAT)",
                 "Max 2 mega-creators (≥1M followers) & ≤35% budget per creator",
                 "1–3 posts per selected creator under rate-card tiers",
@@ -549,17 +666,20 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
             ],
             "budgetExplanations": {
                 "whyCombination": (
-                    f"OR-Tools CP-SAT selected {len(plan_res['plan'])} creators from {len(all_candidates)} eligible "
-                    f"candidates, maximising risk-adjusted views ({total_reach:,} central estimate; "
-                    f"{int(round(plan_res['low_scenario'])):,}–{int(round(plan_res['high_scenario'])):,} interval)."
+                    f"OR-Tools CP-SAT ({solver_status}) selected {len(plan_rows)} YouTube creators from "
+                    f"{len(rows)} scored candidates across price tiers, maximising risk-adjusted views "
+                    f"({total_reach:,} central estimate; {low_total:,}–{high_total:,} 80% interval sum)."
                 ),
                 "whyDivision": (
-                    f"All {len(plan_res['plan'])} matched creators are YouTube channels from the frozen creator pool, "
-                    f"allocating ₹{spent:,} across {sum(r['posts'] for r in plan_res['plan'])} total posts."
+                    f"All {len(plan_rows)} selected creators are YouTube channels from the frozen dataset, "
+                    f"allocating ₹{spent:,} across {sum(r['posts'] for r in plan_rows)} total posts "
+                    f"(blended CPM ₹{blended_cpm:.1f})."
+                    if blended_cpm is not None
+                    else f"Allocated ₹{spent:,} across {len(plan_rows)} YouTube creators."
                 ),
                 "whyMoreBudget": (
-                    "Higher allocations go to creators with the strongest Influencer Intel (intel.pkl) central view "
-                    "estimates and tightest 80% conformal prediction intervals."
+                    "Higher allocations go to creators with the highest OR-Tools utility "
+                    "(Influencer Intel central estimate adjusted for 80% interval width, Trend Scout growth, and Audit risk)."
                 ),
                 "whyLessBudget": (
                     "Lower-tier creators fill remaining budget slots efficiently under the 35% single-creator cap."
@@ -568,25 +688,174 @@ def analyze_campaign(req: CampaignAnalyzeRequest) -> dict:
                     f"₹{unspent:,} remains unallocated after satisfying discrete rate-card tiers and 35% per-creator caps."
                 ),
                 "riskInfluence": (
-                    "Campaign Auditor (audit.pkl) down-weighted creators with elevated jump, gap, or semantic-shift scores."
+                    "Campaign Auditor (audit.pkl) down-weighted creators with elevated jump, gap, or semantic-shift anomaly scores."
                 ),
-                "sensitivity20Percent": (
-                    f"Increasing budget by 20% (to ₹{int(req.budget * 1.2):,}) allows additional post slots or higher-tier creators."
-                ),
+                "sensitivity20Percent": sens_text,
             },
             "opportunities": [
-                f"Top matched topic '{ranked_topics[0]['label']}' has {ranked_topics[0]['prob']*100:.1f}% classifier confidence.",
-                f"Central predicted reach is {total_reach:,} views vs {int(round(plan_res['usual_total'])):,} historical usual.",
+                f"Top matched topic '{ranked_topics[0]['label']}' has {ranked_topics[0]['prob']*100:.1f}% classifier score.",
+                f"Central predicted views ({total_reach:,}) vs historical usual proxy ({usual_total:,}).",
             ],
-            "risks": [
-                "Predictions are calibrated on historical snapshot proxies and 80% conformal intervals.",
-                "Rate-card pricing uses fixed follower-band tiers rather than live creator quotes.",
-            ],
+            "risks": warnings,
             "aiRecommendations": [
-                f"Lock {len(plan_res['plan'])} selected creators for {sum(r['posts'] for r in plan_res['plan'])} total posts.",
-                "Monitor Campaign Auditor flags on any borderline Medium-risk creators before contracting.",
+                f"Lock {len(plan_rows)} selected YouTube creators for {sum(r['posts'] for r in plan_rows)} total posts.",
+                "Review Campaign Auditor jump/shift flags on any Medium-risk creator before contracting.",
             ],
         },
+    }
+
+
+@app.post("/api/chat")
+def chat_with_report(req: ChatRequest) -> dict:
+    """Grounded Q&A endpoint using the live campaign report."""
+    q = (req.query or "").strip().lower()
+    report = req.report or {}
+    creators = report.get("creators") or []
+    selected = [c for c in creators if c.get("selectedInPlan")]
+    rejected = [c for c in creators if not c.get("selectedInPlan")]
+    bp = report.get("budgetPlanner") or {}
+    ts = report.get("trendScout") or {}
+
+    # Check if user asked about a specific creator in THIS live report
+    mentioned = None
+    for c in creators:
+        cid = str(c.get("id", "")).lower()
+        name = str(c.get("name", "")).lower()
+        if (cid and cid in q) or (name and any(tok in q for tok in name.split() if len(tok) >= 4)):
+            mentioned = c
+            break
+
+    if mentioned:
+        is_sel = bool(mentioned.get("selectedInPlan"))
+        if is_sel:
+            text = (
+                f"{mentioned.get('name')} ({mentioned.get('id')}) was selected for "
+                f"{mentioned.get('posts', 1)} post(s) with ₹{mentioned.get('allocatedBudget', 0):,}. "
+                f"Estimated views: {mentioned.get('predictedReach', 0):,} "
+                f"(80% interval: {mentioned.get('predictionLower', 0):,}–{mentioned.get('predictionUpper', 0):,}), "
+                f"CPM ₹{mentioned.get('estimatedCPM')}, Audit risk {mentioned.get('anomalyScore', 0)}/100."
+            )
+            chart_data = [
+                {"name": "Low (80%)", "score": round(mentioned.get("predictionLower", 0) / 1000), "fill": "#747B76"},
+                {"name": "Central", "score": round(mentioned.get("predictedReach", 0) / 1000), "fill": "#168B59"},
+                {"name": "High (80%)", "score": round(mentioned.get("predictionUpper", 0) / 1000), "fill": "#F47735"},
+            ]
+            return {
+                "mode": "grounded-analysis",
+                "text": text,
+                "creatorCard": mentioned,
+                "chartType": "bar",
+                "chartTitle": "Intel Prediction Interval (K views)",
+                "chartData": chart_data,
+                "note": f"Planner utility: {mentioned.get('plannerUtility', 'N/A')} · Risk: {mentioned.get('riskLevel')}",
+            }
+        avg_util = (
+            round(sum(c.get("predictedPerformance", 0) for c in selected) / max(1, len(selected)))
+            if selected
+            else 0
+        )
+        return {
+            "mode": "grounded-analysis",
+            "text": f"{mentioned.get('name')} ({mentioned.get('id')}) was not selected. {mentioned.get('rejectionEvidence') or mentioned.get('reason')}",
+            "creatorCard": mentioned,
+            "chartType": "bar",
+            "chartTitle": "Planner Utility Index Comparison",
+            "chartData": [
+                {"name": mentioned.get("id"), "score": mentioned.get("predictedPerformance", 0), "fill": "#F47735"},
+                {"name": "Selected Avg", "score": avg_util, "fill": "#168B59"},
+            ],
+            "note": f"Flagged by {mentioned.get('rejectionAgent', 'Budget Planner')} · Anomaly: {mentioned.get('anomalyScore', 0)}/100",
+        }
+
+    if "20%" in q or "increase" in q or "sensitivity" in q:
+        return {
+            "mode": "grounded-analysis",
+            "text": (bp.get("budgetExplanations") or {}).get(
+                "sensitivity20Percent", "Budget sensitivity data is unavailable for this report."
+            ),
+            "tableRows": [
+                {
+                    "label": f"{c.get('name')} ({c.get('id')})",
+                    "col1": f"₹{c.get('allocatedBudget', 0):,}",
+                    "col2": f"{c.get('predictedReach', 0):,} views",
+                }
+                for c in selected
+            ],
+            "note": f"Current allocation: ₹{bp.get('allocatedBudget', 0):,} of ₹{bp.get('totalBudget', 0):,}",
+        }
+
+    if "topic" in q or "trend" in q or "grow" in q:
+        topics = ts.get("topics") or []
+        return {
+            "mode": "grounded-analysis",
+            "text": ts.get("summaryExplanation", "No topic breakdown available."),
+            "chartType": "bar",
+            "chartTitle": "Trend Scout 4-Week Growth (%)",
+            "chartData": [
+                {
+                    "name": str(t.get("topic", "")).split()[0],
+                    "score": t.get("predicted4WeekGrowth", 0),
+                    "fill": "#168B59" if t.get("recommended") else "#D95D24",
+                }
+                for t in topics
+            ],
+            "tableRows": [
+                {
+                    "label": t.get("topic"),
+                    "col1": f"{t.get('classifierConfidence', t.get('relevanceScore', 0))}% match",
+                    "col2": f"{t.get('predicted4WeekGrowth', 0):+d}% 4w",
+                }
+                for t in topics
+            ],
+            "note": "Scores come directly from topic_classifier.pkl and trend.pkl",
+        }
+
+    if "risk" in q or "audit" in q or "reject" in q or "flag" in q:
+        return {
+            "mode": "grounded-analysis",
+            "text": (
+                f"Campaign Auditor scored {len(creators)} displayed creator(s). "
+                f"{len(rejected)} were excluded by OR-Tools or audit risk penalties."
+            ),
+            "tableRows": [
+                {
+                    "label": f"{c.get('name')} ({c.get('id')})",
+                    "col1": f"{c.get('riskLevel')} ({c.get('anomalyScore')}/100)",
+                    "col2": "Selected" if c.get("selectedInPlan") else "Excluded",
+                }
+                for c in creators
+            ],
+            "note": "Anomaly scores come from models/audit.pkl (jump, gap, semantic shift).",
+        }
+
+    # Default: compare selected creators using real model metrics
+    return {
+        "mode": "grounded-analysis",
+        "text": (bp.get("budgetExplanations") or {}).get(
+            "whyCombination", "No optimization explanation available."
+        ),
+        "chartType": "bar",
+        "chartTitle": "Selected Creators — Planner Utility Index",
+        "chartData": [
+            {
+                "name": c.get("id"),
+                "score": c.get("predictedPerformance", 0),
+                "fill": "#168B59",
+            }
+            for c in selected
+        ],
+        "tableRows": [
+            {
+                "label": f"{c.get('name')} ({c.get('id')})",
+                "col1": f"₹{c.get('allocatedBudget', 0):,}",
+                "col2": f"CPM ₹{c.get('estimatedCPM')}" if c.get("estimatedCPM") is not None else "N/A",
+            }
+            for c in selected
+        ],
+        "note": (
+            f"Est. views: {bp.get('predictedTotalReach', 0):,} · "
+            f"Blended CPM: ₹{bp.get('blendedCPM')} · Status: {bp.get('optimizationStatus')}"
+        ),
     }
 
 
@@ -597,36 +866,120 @@ def get_overview() -> dict:
     forecasts = trend.rank(engine.tb, engine.p[engine.p.date < d], d).head(5)
     top_topics = []
     for idx, row in enumerate(forecasts.itertuples(), start=1):
-        pct = int(round((float(row.growth) - 1.0) * 100))
-        base_pct = int(round((float(row.baseline) - 1.0) * 100))
+        row_topic = str(row.topic)
+        pct = round((float(str(row.growth)) - 1.0) * 100)
+        base_pct = round((float(str(row.baseline)) - 1.0) * 100)
         top_topics.append(
             {
                 "rank": idx,
-                "topic": _pretty_topic(row.topic),
+                "topic": _pretty_topic(row_topic),
+                "slug": row_topic,
                 "growth": base_pct,
                 "predicted4w": pct,
+                "eligibleCreators": len(state.eligible_by_topic.get(row_topic, ())),
                 "status": "Growing" if pct >= 10 else ("Emerging" if pct >= 0 else "Declining"),
                 "spark": [max(5, 20 + base_pct // 2 + i * 3) for i in range(6)],
             }
         )
+
+    # Top topics with the largest eligible creator pools (real counts from posts.csv)
+    top_pools = sorted(
+        (
+            {"topic": _pretty_topic(slug), "slug": slug, "count": len(cids)}
+            for slug, cids in state.eligible_by_topic.items()
+        ),
+        key=lambda x: -x["count"],
+    )[:5]
+
     return {
-        "creatorsCount": int(len(engine.c)),
-        "postsCount": int(len(engine.p)),
+        "evalDate": str(d.date()),
+        "creatorsCount": len(engine.c),
+        "eligibleCreatorsCount": len(state.recent_posts_by_creator),
+        "postsCount": len(engine.p),
+        "supportedPlatforms": ["YouTube"],
         "topGrowingTopics": top_topics,
+        "topTopicPools": top_pools,
     }
 
 
 @app.get("/api/model-health")
 def get_model_health() -> dict:
-    out_dir = SIR_ROOT / "outputs"
-    reports = {}
-    for name in ("trend_development.json", "intel_development.json", "audit_development.json"):
-        p = out_dir / name
-        if p.exists():
-            reports[name] = json.loads(p.read_text(encoding="utf-8"))
+    engine = state.engine
+    policy = state.topic_policy or {}
+    cal = policy.get("calibration") or {}
+    val = policy.get("validation") or {}
+
     return {
+        "evalDate": str(state.eval_date.date()),
         "encoder": state.classifier_meta.get("model_id"),
         "encoderRevision": state.classifier_meta.get("model_revision"),
         "topicClasses": len(state.classifier_meta.get("classes", [])),
-        "developmentReports": reports,
+        "creatorsCount": len(engine.c),
+        "eligibleCreatorsCount": len(state.recent_posts_by_creator),
+        "postsCount": len(engine.p),
+        "models": [
+            {
+                "id": "topic",
+                "name": "Topic Classifier",
+                "subtitle": "E5 Embedding + Logistic Regression Head",
+                "artifactFile": "outputs/topic_refinement/topic_classifier.pkl",
+                "modelType": f"LogisticRegression on {state.classifier_meta.get('model_id')}",
+                "overallStatus": "Loaded & Active",
+                "metrics": [
+                    {"label": "Training Examples", "value": f"{state.classifier_meta.get('training_examples', 'N/A'):,}", "status": "pass"},
+                    {"label": "Topic Classes", "value": str(len(state.classifier_meta.get("classes", []))), "status": "pass"},
+                    {"label": "Calibration Precision", "value": f"{cal.get('precision', 0)*100:.1f}% ({cal.get('correct')}/{cal.get('accepted')})" if cal else "N/A", "status": "pass" if cal else "pending"},
+                    {"label": "Validation Precision", "value": f"{val.get('precision', 0)*100:.1f}% ({val.get('correct')}/{val.get('accepted')})" if val else "N/A", "status": "pass" if val else "pending"},
+                ],
+                "comparisonSeries": [
+                    {"name": "Precision", "model": round(val.get("precision", 0) * 100, 1), "baseline": 90.0},
+                    {"name": "Cal. Prec.", "model": round(cal.get("precision", 0) * 100, 1), "baseline": 90.0},
+                ] if val and cal else [],
+            },
+            {
+                "id": "trend",
+                "name": "Trend Scout",
+                "subtitle": "4-Week Topic Growth Forecasting",
+                "artifactFile": "models/trend.pkl",
+                "modelType": f"LightGBM Regressor ({engine.tb.get('profile', 'unknown')})",
+                "overallStatus": "Loaded & Active",
+                "metrics": [
+                    {"label": "Selected Profile", "value": str(engine.tb.get("profile", "unknown")), "status": "pass"},
+                    {"label": "Frozen Topics", "value": str(len(engine.tb.get("topics", []))), "status": "pass"},
+                    {"label": "Posts Indexed", "value": f"{len(engine.p):,}", "status": "pass"},
+                    {"label": "Evaluation Date", "value": str(state.eval_date.date()), "status": "pass"},
+                ],
+                "comparisonSeries": [],
+            },
+            {
+                "id": "intel",
+                "name": "Influencer Intel",
+                "subtitle": "Creator Views & 80% Conformal Intervals",
+                "artifactFile": "models/intel.pkl",
+                "modelType": f"LightGBM Quantile Ensemble ({engine.ib.get('profile', 'unknown')})",
+                "overallStatus": "Loaded & Active",
+                "metrics": [
+                    {"label": "Selected Profile", "value": str(engine.ib.get("profile", "unknown")), "status": "pass"},
+                    {"label": "Interval Adj (10+ posts)", "value": f"{engine.ib.get('adj', 0):.3f}", "status": "pass"},
+                    {"label": "Interval Adj (3–9 posts)", "value": f"{engine.ib.get('adj3', 0):.3f}", "status": "pass"},
+                    {"label": "Feature Count", "value": str(len(engine.ib.get("feature_names", []))), "status": "pass"},
+                ],
+                "comparisonSeries": [],
+            },
+            {
+                "id": "audit",
+                "name": "Campaign Auditor",
+                "subtitle": "Anomaly Risk Scoring (Jump, Gap, Shift)",
+                "artifactFile": "models/audit.pkl",
+                "modelType": str(engine.ab.get("selected", type(engine.ab.get("model")).__name__)),
+                "overallStatus": "Loaded & Active",
+                "metrics": [
+                    {"label": "Estimator", "value": str(engine.ab.get("selected", type(engine.ab.get("model")).__name__)), "status": "pass"},
+                    {"label": "Training Scope", "value": str(engine.ab.get("training_scope", "development")), "status": "warning"},
+                    {"label": "Encoder Rev.", "value": str(engine.ab.get("encoder_revision", "N/A"))[:10], "status": "pass"},
+                    {"label": "Eligible Pool", "value": f"{len(state.recent_posts_by_creator)} creators", "status": "pass"},
+                ],
+                "comparisonSeries": [],
+            },
+        ],
     }
