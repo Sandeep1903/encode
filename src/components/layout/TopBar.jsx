@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Building2, Calendar, ChevronDown, Menu, Sparkles, User } from 'lucide-react';
+import { Bell, Building2, Calendar, ChevronDown, Menu, User } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
 const DATE_RANGES = [
@@ -23,11 +23,6 @@ export function TopBar({ onOpenMobileMenu }) {
         >
           <Menu className="h-5 w-5" />
         </button>
-
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F47735]/30 bg-[#FFF1E8]/80 px-2.5 py-1 text-[11px] font-semibold text-[#D95D24]">
-          <Sparkles className="h-3 w-3" />
-          DEMO DATA
-        </span>
       </div>
 
       <div className="flex items-center gap-2.5 sm:gap-3">
